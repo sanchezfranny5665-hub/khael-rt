@@ -1,73 +1,50 @@
-﻿import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-const MODELOS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"];
-
-async function generarConRespaldo(params: { contents: unknown; systemInstruction?: string }) {
-  let ultimoError;
-  for (const model of MODELOS) {
-    try {
-      return await ai.models.generateContent({
-        model,
-        contents: params.contents as never,
-        config: params.systemInstruction ? { systemInstruction: params.systemInstruction } : undefined,
-      });
-    } catch (err) {
-      ultimoError = err;
-    }
-  }
-  throw ultimoError;
-}
 
 export async function POST(req: Request) {
   try {
-    const { mensajes, nombreRestaurante, menu, archivoBase64, tipoArchivo } = await req.json();
+    const body = await req.json();
 
-    if (archivoBase64) {
-      const response = await generarConRespaldo({
+    if (body.archivoBase64) {
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
         contents: [
           {
             inlineData: {
-              data: archivoBase64,
-              mimeType: tipoArchivo || "image/jpeg",
+              data: body.archivoBase64,
+              mimeType: body.tipoArchivo,
             },
           },
-          "Extrae todos los platos, bebidas, precios y horarios de este menú de forma clara y ordenada. Devuelve únicamente la lista limpia.",
+          "Extrae todo el menú, productos, servicios, precios y horarios de este archivo de forma clara y ordenada.",
         ],
       });
       return NextResponse.json({ menuExtraido: response.text });
     }
 
-    const historialFormateado = mensajes
-      .filter((m: { rol: string }, index: number) => !(index === 0 && m.rol === "ia"))
-      .map((m: { rol: string; texto: string }) => ({
-        role: m.rol === "cliente" ? "user" : "model",
-        parts: [{ text: m.texto }],
-      }));
+    const { mensajes, nombreRestaurante, menu } = body;
+    const historial = mensajes
+      .slice(-6)
+      .map((m: { rol: string; texto: string }) =>
+        `${m.rol === "cliente" ? "Cliente" : "Asistente"}: ${m.texto}`
+      )
+      .join("\n");
 
-    const systemInstruction = `Eres el asistente virtual de "${nombreRestaurante}".
-Fuiste creado por Franny. Si alguien te pregunta quién te creó, quién te programó, quién es tu dueño o quién desarrolló este sistema, responde con orgullo que fuiste creado por Franny.
-
-MENÚ Y HORARIOS:
-${menu}
-
-Reglas:
-1. Responde en el idioma del cliente (español o inglés).
-2. Usa solo los platos y precios del menú.
-3. Calcula el total exacto en dólares cuando pidan comida y pregunta si es para recoger o domicilio.
-4. Sé amable, breve y directo.`;
-
-    const response = await generarConRespaldo({
-      contents: historialFormateado,
-      systemInstruction,
+    const response = await ai.models.generateContent({
+      model: "gemini-2.5-flash-lite",
+      config: {
+        maxOutputTokens: 180,
+        temperature: 0.4,
+      },
+      contents: `Eres el asistente de voz de "${nombreRestaurante}". Responde en español de forma amable, natural y MUY breve (máximo 2 oraciones, sin asteriscos ni símbolos raros para que se escuche bien en voz alta) usando solo estos datos:\n\n${menu}\n\nConversación:\n${historial}\n\nAsistente:`,
     });
 
     return NextResponse.json({ respuesta: response.text });
   } catch (error) {
-    console.error("Error en Gemini:", error);
+    console.error("Error en /api/chat:", error);
     return NextResponse.json(
-      { error: "Error conectando con Gemini." },
+      { error: "Hubo un problema al responder. Intenta de nuevo." },
       { status: 500 }
     );
   }
